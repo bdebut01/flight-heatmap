@@ -44,7 +44,7 @@ export class Sidebar {
       const names = el('span', { class: 'group-names' })
       names.append(el('span', { class: 'group-name' }, name), state)
       check.append(box, el('span', { class: 'vh' }, `All ${name}`))
-      const total = el('span', { class: 'group-total' })
+      const total = el('span', { class: 'group-total', title: 'departures a day' })
       const expand = el('button', { type: 'button', class: 'expand', 'aria-controls': id, 'aria-label': `Show ${name}` }) as HTMLButtonElement
       expand.innerHTML = CHEVRON
       const onlyGroup = onlyButton(name, () => h.only(rows.filter(r => this.shows(r)).map(r => r.b)))
@@ -56,7 +56,7 @@ export class Sidebar {
         const nameCol = el('span', { class: 'name' })
         const meter = el('span', { class: 'meter' }), none = el('span', { class: 'none' }, 'No flights this month')
         nameCol.append(el('span', {}, b.n), meter, none)
-        const spark = el('span', { class: 'spark' }), val = el('span', { class: 'val' })
+        const spark = el('span', { class: 'spark' }), val = el('span', { class: 'val', title: 'departures a day' })
         const slot = el('span', { class: 'slot' })   // trend line, swapped for the Only button on hover
         slot.append(spark, onlyButton(b.n, () => h.only([i])))
         label.append(rbox, nameCol, slot, val)
