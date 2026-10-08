@@ -95,7 +95,12 @@ async function boot() {
   let picker: OriginPicker   // assigned below; cards only use it after start-up
   const originLabel = () => state.origin!.kind === 'city' ? state.origin!.name.replace(/ area$/, '') : state.origin!.code
 
-  const map = new MapView(meta.W, meta.H, basemap, describe)
+  // clicking a place shows the routes from it; clicking empty map goes back to the heatmap
+  const pick = (p: Place | null) => {
+    if (!p) { if (state.origin) picker.set(null); return }
+    describe(p).jump?.run()
+  }
+  const map = new MapView(meta.W, meta.H, basemap, describe, pick)
   const sidebar = new Sidebar($('groups'), model, {
     toggle(brands, on) { for (const b of brands) state.on[b] = on ? 1 : 0; render() },
     only(brands) { state.on.fill(0); for (const b of brands) state.on[b] = 1; render() },
