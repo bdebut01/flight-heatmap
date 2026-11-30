@@ -10,7 +10,7 @@ export interface TipContent {
   /** airlines busiest first, with this month's departures; drawn as a share bar */
   shares: { name: string; code: string; v: number }[]
   total: number
-  /** "Show flights from X": what clicking this place does (named in the hover hint) */
+  /** "Show flights from X": what a click does (named in the hover hint); a button on a tapped card */
   jump?: { label: string; run: () => void }
 }
 
@@ -23,11 +23,15 @@ const SHARE_TOP = 3        // airlines named in the share bar; the rest are "oth
 // Airlines with a fixed colour everywhere (--c-XX in styles.css); others get neutral greys.
 const COLOURED = new Set(['AA', 'DL', 'UA', 'WN', 'AS', 'B6', 'F9', 'G4'])
 const pct = (x: number) => (x > 0 && x < 0.005 ? '<1%' : `${Math.round(x * 100)}%`)
+const PLANE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 22h20"></path><path d="M6.36 17.4 4 17l-2-4 1.1-.55a2 2 0 0 1 1.8 0l.17.1a2 2 0 0 0 1.8 0L8 12 5 6l.9-.45a2 2 0 0 1 2.09.2l4.02 3a2 2 0 0 0 2.1.2l4.19-2.06a2.41 2.41 0 0 1 1.73-.17L21 7a1.4 1.4 0 0 1 .87 1.99l-.38.76c-.23.46-.6.84-1.07 1.08L7.58 17.2a2 2 0 0 1-1.22.18Z"></path></svg>'
+const CLOSE = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>'
+const ARROW = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>'
 
 /**
  * Basemap (SVG), heat (canvas), route lines, dots, labels and the detail card.
  * Zoom and pan change the SVG viewBox and repaint the heat raster; strokes, dots and labels
- * keep their screen size. Hover shows the card; a click picks the place (or nothing, on empty map).
+ * keep their screen size. Mouse: hover shows the card, a click picks the place (or nothing, on empty map).
+ * Touch has no hover, so a tap pins the card instead, with a button that picks the place.
  */
 export class MapView {
   readonly heat: Heat
@@ -44,6 +48,7 @@ export class MapView {
   private places: Place[] = []
   private origin: Anchor | null = null
   private shown: Place | null = null     // place whose card is up
+  private pinned = false                 // a tapped card, open until the next tap
   private k = 1                          // zoom
   private vx = 0                         // top-left of the view, in map units
   private vy = 0
@@ -61,7 +66,7 @@ export class MapView {
     this.map.addEventListener('pointercancel', e => this.lift(e))
     // Safari's own pinch events: the map handles pinching itself
     this.map.addEventListener('gesturestart', e => e.preventDefault())
-    this.map.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !this.press) this.show(null) })
+    this.map.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !this.pinned && !this.press) this.show(null) })
     // Scroll wheel zooms around the cursor. Trackpad pinch arrives as ctrl + wheel with small deltas.
     // In the narrow layout the page scrolls, so there only a pinch zooms.
     this.map.addEventListener('wheel', e => {
@@ -71,6 +76,8 @@ export class MapView {
       const r = this.map.getBoundingClientRect()
       this.zoomAt(Math.exp(-dy / (e.ctrlKey ? 100 : 300)), e.clientX - r.left, e.clientY - r.top)
     }, { passive: false })
+    document.addEventListener('pointerdown', e => { if (this.pinned && !this.map.contains(e.target as Node)) this.unpin() })
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && this.pinned) this.unpin() })
     this.zoomIn.addEventListener('click', () => this.zoomAt(ZOOM_STEP))
     this.zoomOut.addEventListener('click', () => this.zoomAt(1 / ZOOM_STEP))
     new ResizeObserver(() => this.fit()).observe(this.wrap)
@@ -235,7 +242,7 @@ export class MapView {
       // not zoomed: a finger drag scrolls the page (the map takes all touch gestures, so do it here)
       if (p.dragged && e.pointerType === 'touch') { window.scrollBy(0, p.lastY - e.clientY); p.lastY = e.clientY; return }
     }
-    if (e.pointerType === 'mouse' && !this.onControl(e)) this.show(this.hit(e))
+    if (e.pointerType === 'mouse' && !this.pinned && !this.onControl(e)) this.show(this.hit(e))
   }
   /** keep receiving a pointer's moves outside the map; a pointer the browser no longer tracks is ignored */
   private capture(id: number) { try { this.map.setPointerCapture(id) } catch { /* not an active pointer */ } }
@@ -256,16 +263,24 @@ export class MapView {
     if (this.lift(e)) return
     const p = this.press; this.press = null
     if (!p || p.dragged || this.onControl(e)) return
-    // a place: show its routes; empty map: back to the heatmap
     const target = this.hit(e)
-    this.show(null)
-    this.pick(target)
+    // mouse: a place shows its routes; empty map goes back to the heatmap
+    if (e.pointerType === 'mouse') { this.unpin(); this.pick(target); return }
+    // touch: a place opens its card (the airline breakdown hover gives a mouse); tapping it again,
+    // or anywhere else, closes it; empty map with no card open goes back to the heatmap
+    if (target && !(this.pinned && this.shown?.key === target.key)) { this.pinned = true; this.show(target) }
+    else if (this.pinned) this.unpin()
+    else this.pick(null)
   }
+  private unpin() { this.pinned = false; this.show(null) }
 
   // ---------------------------------------------------------------- detail card
 
   private show(p: Place | null) {
-    if (p?.key === this.shown?.key && p?.x === this.shown?.x) return
+    const pinnedNow = this.pinned && !!p
+    const same = p?.key === this.shown?.key && p?.x === this.shown?.x
+    this.tip.classList.toggle('pinned', pinnedNow)
+    if (same && this.tip.dataset.pinned === String(pinnedNow)) return   // refill when a shown card gets pinned
     this.shown = p
     this.drawDots()
     if (!p) { this.tip.hidden = true; return }
@@ -276,12 +291,15 @@ export class MapView {
   private refreshCard() {
     if (!this.shown) return
     const p = this.places.find(q => q.key === this.shown!.key && q.w >= 0.5) ?? null
-    if (!p) { this.shown = null; this.tip.hidden = true; this.drawDots(); return }
+    if (!p) { this.pinned = false; this.shown = null; this.tip.hidden = true; this.drawDots(); return }
     this.shown = p; this.fillCard(p)
   }
 
+  /** phones: a pinned card becomes a bottom sheet (full width, a close button) */
+  private get asSheet() { return this.pinned && matchMedia('(max-width: 820px)').matches }
+
   private fillCard(p: Place) {
-    const c = this.describe(p)
+    const c = this.describe(p), sheet = this.asSheet
     const title = el('div', { class: c.city ? 'tt-title city' : 'tt-title' })
     title.append(el('b', {}, c.title), el('span', {}, c.subtitle))
     const total = el('div', { class: 'tt-total' }, c.headline)
@@ -303,8 +321,29 @@ export class MapView {
     }
     const rows = el('div', { class: 'tt-shares' })
     rows.append(bar, key)
-    this.tip.replaceChildren(title, total, rows)
-    if (c.jump) this.tip.append(el('div', { class: 'tt-hint' }, `Click to show flights from ${c.jump.label}`))
+    if (sheet) {
+      const head = el('div', { class: 'tt-head' }), text = el('div')
+      const close = el('button', { type: 'button', class: 'tt-close', 'aria-label': 'Close' })
+      close.innerHTML = CLOSE
+      close.addEventListener('click', () => this.unpin())
+      text.append(title, total); head.append(text, close)
+      this.tip.replaceChildren(head, rows)
+    } else this.tip.replaceChildren(title, total, rows)
+    this.tip.classList.toggle('sheet', sheet)
+    this.tip.setAttribute('role', sheet ? 'dialog' : 'status')
+    if (sheet) this.tip.setAttribute('aria-label', `${c.title} ${c.subtitle}`); else this.tip.removeAttribute('aria-label')
+    if (c.jump && this.pinned) {
+      const b = el('button', { type: 'button', class: 'tt-jump' })
+      b.innerHTML = PLANE
+      b.append(el('span', {}, `Show flights from ${c.jump.label}`))
+      b.insertAdjacentHTML('beforeend', ARROW)
+      const run = c.jump.run
+      b.addEventListener('click', () => { this.unpin(); run() })
+      this.tip.append(b)
+    } else if (c.jump) {
+      this.tip.append(el('div', { class: 'tt-hint' }, `Click to show flights from ${c.jump.label}`))
+    }
+    this.tip.dataset.pinned = String(this.pinned)
     this.tip.hidden = false
     this.placeCard()
   }
@@ -312,6 +351,7 @@ export class MapView {
   private placeCard() {
     const p = this.shown
     if (!p || this.tip.hidden) return
+    if (this.tip.classList.contains('sheet')) { this.tip.style.left = this.tip.style.top = ''; return }   // CSS docks it
     const px = this.sx(p.x), py = this.sy(p.y)
     const tw = this.tip.offsetWidth, th = this.tip.offsetHeight, W = this.map.clientWidth, H = this.map.clientHeight
     const left = px + 18 + tw > W ? px - 18 - tw : px + 18
