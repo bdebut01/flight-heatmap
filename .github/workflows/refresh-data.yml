@@ -3,9 +3,8 @@
 name: Refresh flight data
 
 on:
-  # Turn on once a manual run has opened a pull request that looks right:
-  # schedule:
-  #   - cron: '23 14 * * 1'   # Mondays 14:23 UTC
+  schedule:
+    - cron: '23 14 * * 1'   # Mondays 14:23 UTC
   workflow_dispatch: {}
 
 permissions:
