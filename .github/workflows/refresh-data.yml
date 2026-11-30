@@ -1,0 +1,63 @@
+# Checks BTS for newly published months and, when there are any, opens a pull request with the
+# rebuilt data. It never pushes to main and never deploys. See README → "Data refresh".
+name: Refresh flight data
+
+on:
+  # Turn on once a manual run has opened a pull request that looks right:
+  # schedule:
+  #   - cron: '23 14 * * 1'   # Mondays 14:23 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: refresh-data
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash   # adds pipefail, so a failing step can't hide behind tee
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: bot/data-refresh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # An unmerged refresh already holds the new months: don't ask BTS again until it's merged or closed.
+      - name: Skip while a refresh pull request is open
+        id: open
+        run: echo "count=$(gh pr list --head "$BRANCH" --state open --json number --jq length)" >> "$GITHUB_OUTPUT"
+
+      - name: Check BTS and download new months
+        id: fetch
+        if: steps.open.outputs.count == '0'
+        run: python3 pipeline/fetch.py --raw "$RUNNER_TEMP/raw"
+
+      - name: Rebuild the latest 12 months
+        if: steps.fetch.outputs.months != ''
+        env:
+          MONTHS: ${{ steps.fetch.outputs.months }}
+        run: |
+          cp -r public/data "$RUNNER_TEMP/before"
+          { python3 pipeline/ingest.py --raw "$RUNNER_TEMP/raw" --months "$MONTHS"
+            python3 pipeline/build.py --months 12 --prune; } 2>&1 | tee "$RUNNER_TEMP/build.log"
+          python3 pipeline/report.py "$RUNNER_TEMP/before" public/data --log "$RUNNER_TEMP/build.log" \
+            --out "$RUNNER_TEMP/pr.md" --title-out "$RUNNER_TEMP/title.txt"
+
+      - name: Open a pull request
+        if: steps.fetch.outputs.months != ''
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add -A pipeline/months public/data
+          git commit -q -F "$RUNNER_TEMP/title.txt"
+          git push --force origin "$BRANCH"
+          gh pr create --base main --head "$BRANCH" --title "$(cat "$RUNNER_TEMP/title.txt")" --body-file "$RUNNER_TEMP/pr.md"

@@ -1,9 +1,10 @@
 ## Commands
 
-- `npm run data`: rebuild `public/data/` from `data/raw/` (local, free)
+- `npm run data`: rebuild `public/data/` from the committed ledgers in `pipeline/months/` (local, free)
+- `npm run data:fetch` / `data:ingest`: download new BTS months, turn them into ledgers (see README → Data refresh)
 - `npm run dev`: local server
 - `npm run build`: static site in `dist/` (no deploy step yet)
-- Raw data downloads (BTS, ~550 MB) are listed in README.md; free, but ask before re-downloading.
+- BTS downloads: `data:fetch` gets only months newer than the latest ledger (~50 MB each); free, but ask before running it.
 
 ## Permission
 

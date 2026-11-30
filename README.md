@@ -21,7 +21,7 @@ BTS data is a US government work in the public domain. The basemap is derived fr
 
 ```bash
 npm install
-npm run data      # rebuild public/data/ from data/raw/ (Python 3, standard library only)
+npm run data      # rebuild public/data/ from the monthly ledgers (Python 3, standard library only)
 npm run dev       # local server
 npm run build     # static site in dist/
 ```
@@ -29,17 +29,37 @@ npm run build     # static site in dist/
 Link previews need the site's absolute address. Put it in a `.env.local` file (gitignored) as
 `SITE_URL=https://your.host/`, or pass `SITE_URL=… npm run build`. Without it the preview-image tags are left out.
 
-## Raw data (`data/raw/`, not committed)
+## Data refresh
+
+The site shows the latest 12 months. Each month lives in a small committed ledger,
+`pipeline/months/YYYY-MM.json`: departures by route and selling airline, so it is downloaded from BTS once.
+
+```bash
+npm run data:fetch    # ask BTS for months newer than the latest ledger and download only those
+npm run data:ingest   # turn the downloads in data/raw/ into ledgers
+npm run data          # rebuild public/data/ from the latest 12 ledgers
+```
+
+The **Refresh flight data** GitHub Action runs the same three steps and opens a pull request with
+the new months, departures a day against the month before, and file sizes. It never pushes to
+`main` or deploys. Before its first run, turn on *Settings → Actions → General → Allow GitHub
+Actions to create and approve pull requests*.
+
+Load on BTS per run: one page load (150 KB) when nothing is new, the usual case. When a month
+is new: that page, the month's on-time zip (~35 MB) and the T-100 file for its year (5–20 MB),
+one request at a time. Requests name this repo in their User-Agent and retry at most twice. About
+0.6 GB a year in all. BTS publishes T-100 about three months after the month ends.
+
+### Raw downloads (`data/raw/`, not committed)
 
 | File | Source |
 |---|---|
 | `t100_segment_all_<year>.zip` | TranStats → T-100 Segment (All Carriers), all fields, one year per file |
 | `otp_mkt_<yyyy>_<mm>.zip` | `https://www.transtats.bts.gov/PREZIP/On_Time_Marketing_Carrier_On_Time_Performance_Beginning_January_2018_<yyyy>_<m>.zip` |
-| `bts_master_coordinate.zip` | TranStats → Aviation Support Tables → Master Coordinate |
-| `us-atlas-states-10m.json` | `https://cdn.jsdelivr.net/npm/us-atlas@3/states-10m.json` |
+| `bts_master_coordinate.zip` | TranStats → Aviation Support Tables → Master Coordinate; only to refresh `pipeline/ref/airports.csv` (`ingest.py --airports`) |
 
-A month without an on-time file falls back to the nearest month's regional shares; the build
-prints a warning when that happens.
+A month is ingested only with its own on-time file, so it never borrows another month's regional
+shares. The basemap source, us-atlas `states-10m.json`, is kept in `pipeline/ref/`.
 
 ## Output (`public/data/`)
 
@@ -54,11 +74,11 @@ prints a warning when that happens.
 
 | Download | gzip | brotli |
 |---|---|---|
-| First load: page, code, fonts, `meta` + `summary` + `basemap` | 254 KB | 221 KB |
-| `routes.json`, fetched when an origin is picked | 407 KB | 305 KB |
+| First load: page, code, fonts, `meta` + `summary` + `basemap` | 233 KB | 203 KB |
+| `routes.json`, fetched when an origin is picked | 297 KB | 225 KB |
 
-The whole `dist/` is about 2.7 MB on disk (19 files); the transfer sizes above assume a host that compresses, as
+The whole `dist/` is about 2.2 MB on disk (19 files); the transfer sizes above assume a host that compresses, as
 GitHub Pages (gzip) and Cloudflare or Netlify (brotli) do. It stays small because the browser only gets
 departures (no seats or other fields) as one route table plus an airport summary, stored as compact
-18-month arrays that the app sums itself, and because the geography is pre-projected and simplified at
+12-month arrays that the app sums itself, and because the geography is pre-projected and simplified at
 build time and the heat is drawn in the browser, so no map library or map tiles ship.

@@ -1,17 +1,16 @@
-"""Build the app's data files from the raw BTS downloads in data/raw.
+"""Build the app's data files from the latest monthly ledgers (pipeline/months, see ingest.py).
 
-Inputs (see README):  T-100 Segment (All Carriers) zips, monthly Marketing Carrier
-On-Time zips, the BTS Master Coordinate zip and us-atlas states-10m.json.
+Inputs:  pipeline/months/YYYY-MM.json, pipeline/ref/airports.csv, pipeline/ref/us-atlas-states-10m.json.
 Outputs (public/data/): meta.json, summary.json, routes.json, basemap.json.
 
-Standard library only:  python3 pipeline/build.py [--raw data/raw] [--out public/data]
+Standard library only:  python3 pipeline/build.py [--months 12] [--prune] [--out public/data]
+--prune deletes ledgers older than the window.
 """
-import argparse, csv, collections, io, json, math, re, sys, zipfile
+import argparse, collections, json, math, re, sys
 from pathlib import Path
+from bts import ATLAS, ledger_months, ledger_path, load_airports, read_ledger
 
-PACIFIC = {'GU', 'MP', 'AS', 'TT'}      # Guam, N. Marianas, American Samoa, Trust Territory: left off
 INSETS = {'AK', 'HI', 'PR', 'VI'}
-MERGE = {'HA': 'AS'}                     # Hawaiian reports under Alaska from 2026
 W, H = 2200, 1360                        # projected map space
 
 # ---------------------------------------------------------------- projection
@@ -47,51 +46,6 @@ def project(lat, lon, region):
     return _PAD + (x - _X0) * _SC, _PAD + 75 + (_Y1 - y) * _SC
 
 region_of = lambda state: state if state in INSETS else 'US'
-
-# ---------------------------------------------------------------- inputs
-def open_csv(path, member=None):
-    """Yield dict rows from a CSV, or from the (first / named) CSV inside a zip."""
-    path = Path(path)
-    if path.suffix == '.zip':
-        z = zipfile.ZipFile(path)
-        name = member or next(n for n in z.namelist() if n.lower().endswith('.csv') and 'documentation' not in n.lower())
-        with z.open(name) as f:
-            yield from csv.DictReader(io.TextIOWrapper(f, encoding='utf-8-sig', newline=''))
-    else:
-        with open(path, encoding='utf-8-sig', newline='') as f:
-            yield from csv.DictReader(f)
-
-def load_airports(raw):
-    src = next(iter(sorted(raw.glob('bts_master_coordinate*.zip'))), None) or raw / 'bts_master_coordinate' / 'T_MASTER_CORD.csv'
-    return {r['AIRPORT_ID']: r for r in open_csv(src) if r['AIRPORT_IS_LATEST'] == '1'}
-
-def load_regional_shares(raw):
-    """Per month: shares of each regional operator's flights by the brand that sold them,
-    per route and per operator overall (fallback for routes the file lacks)."""
-    shares = {}
-    for z in sorted(raw.glob('otp_mkt_*.zip')):
-        m = re.match(r'otp_mkt_(\d{4})_(\d{2})\.zip', z.name)
-        if not m:
-            continue
-        ym = f'{m[1]}-{m[2]}'
-        route = collections.defaultdict(collections.Counter)
-        carrier = collections.defaultdict(collections.Counter)
-        for r in open_csv(z):
-            if r['Cancelled'].startswith('1'):
-                continue
-            op = (r.get('Operating_Airline ') or r.get('Operating_Airline') or '').strip()
-            mk = r['Marketing_Airline_Network'].strip()
-            if op and mk and op != mk:
-                route[(op, r['Origin'], r['Dest'])][mk] += 1
-                carrier[op][mk] += 1
-        norm = lambda c: {k: v / sum(c.values()) for k, v in c.items()}
-        shares[ym] = ({k: norm(v) for k, v in route.items()}, {k: norm(v) for k, v in carrier.items()})
-        print(f'  regional shares {ym}: {len(carrier)} operators', file=sys.stderr)
-    return shares
-
-def nearest(months, ym):
-    key = lambda m: abs((int(m[:4]) * 12 + int(m[5:])) - (int(ym[:4]) * 12 + int(ym[5:])))
-    return min(months, key=key)
 
 # ---------------------------------------------------------------- names
 NAMES = {
@@ -166,42 +120,33 @@ def basemap(atlas_path):
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--raw', default='data/raw'); ap.add_argument('--out', default='public/data')
-    a = ap.parse_args(); raw, out = Path(a.raw), Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    ap.add_argument('--months', type=int, default=12, help='how many of the latest months to show')
+    ap.add_argument('--prune', action='store_true', help='delete ledgers older than the window')
+    ap.add_argument('--out', default='public/data')
+    a = ap.parse_args(); out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
 
-    mc = load_airports(raw)
-    shares = load_regional_shares(raw)
-    if not shares:
-        sys.exit('no otp_mkt_YYYY_MM.zip files in ' + str(raw))
+    have = ledger_months()
+    if not have:
+        sys.exit('no ledgers in pipeline/months; run pipeline/ingest.py first')
+    window = have[-a.months:]
+    if a.prune:
+        for m in have[:-a.months]:
+            ledger_path(m).unlink(); print(f'  pruned {m}', file=sys.stderr)
 
+    mc = load_airports()
     flights = collections.defaultdict(float)   # (ym, o_id, d_id, brand) -> departures
     carrier_name, foreign, cgroup = {}, set(), {}
-    fallback_months = set()
-    t100 = sorted(raw.glob('t100_segment_all_*.zip'))
-    for path in t100:
-        for r in open_csv(path):
-            # scheduled passenger service from US airports (class F with seats; zero seats = cargo-only)
-            if r['CLASS'] != 'F' or r['ORIGIN_COUNTRY'] != 'US' or float(r['SEATS'] or 0) == 0:
-                continue
-            o, d = mc.get(r['ORIGIN_AIRPORT_ID']), mc.get(r['DEST_AIRPORT_ID'])
-            if o is None or d is None or o['AIRPORT_STATE_CODE'] in PACIFIC or d['AIRPORT_STATE_CODE'] in PACIFIC:
-                continue
-            c = r['UNIQUE_CARRIER']; carrier_name.setdefault(c, r['UNIQUE_CARRIER_NAME'])
-            c = MERGE.get(c, c)
-            if r['DATA_SOURCE'].endswith('F'):
+    for ym in window:
+        led = read_ledger(ym)
+        for c, info in led['carriers'].items():
+            if 'n' in info:
+                carrier_name.setdefault(c, info['n'])
+            if info.get('f'):
                 foreign.add(c)
-            cgroup[c] = r['CARRIER_GROUP_NEW']
-            ym = f"{r['YEAR']}-{int(r['MONTH']):02d}"
-            sm = ym if ym in shares else nearest(list(shares), ym)
-            if sm != ym:
-                fallback_months.add((ym, sm))
-            route_s, carrier_s = shares[sm]
-            split = route_s.get((c, r['ORIGIN'], r['DEST'])) or carrier_s.get(c) or {c: 1.0}
-            dep = float(r['DEPARTURES_PERFORMED'] or 0)
-            for b, w in split.items():
-                flights[(ym, r['ORIGIN_AIRPORT_ID'], r['DEST_AIRPORT_ID'], b)] += dep * w
-    for ym, sm in sorted(fallback_months):
-        print(f'  WARNING {ym}: no marketing-carrier file, used {sm} shares', file=sys.stderr)
+            if 'g' in info:
+                cgroup[c] = info['g']
+        for o, d, b, v in led['flights']:
+            flights[(ym, str(o), str(d), b)] += v
 
     months = sorted({k[0] for k in flights}); mi = {m: i for i, m in enumerate(months)}; M = len(months)
 
@@ -233,7 +178,7 @@ def main():
     for k, v in flights.items():
         btot[k[3]] += v
     group = lambda c: 'foreign' if c in foreign else ('us' if cgroup.get(c) in ('2', '3') else 'regional')
-    blist = [b for b, _ in btot.most_common() if btot[b] >= 1]
+    blist = sorted((b for b in btot if btot[b] >= 1), key=lambda b: (-round(btot[b], 3), b))   # ties by code, so rebuilds match
     bidx = {b: n for n, b in enumerate(blist)}
     brands = [{'c': b, 'n': clean_name(b, carrier_name.get(b, b)), 'g': group(b)} for b in blist]
 
@@ -257,7 +202,7 @@ def main():
             'source': 'BTS T-100 Segment (All Carriers); regional flights credited to the selling brand using BTS Marketing Carrier On-Time data'}
     dump = lambda name, obj: (out / name).write_text(json.dumps(obj, separators=(',', ':'), ensure_ascii=False))
     dump('meta.json', meta); dump('summary.json', summary); dump('routes.json', routes)
-    dump('basemap.json', {'d': basemap(next(iter(sorted(raw.glob('us-atlas-states-10m.json')))))})
+    dump('basemap.json', {'d': basemap(ATLAS)})
     for f in sorted(out.glob('*.json')):
         print(f'  {f.name}: {f.stat().st_size / 1e6:.2f} MB', file=sys.stderr)
     print(f'  {M} months, {len(us_ids)} US airports, {len(fx_ids)} foreign, {len(brands)} brands, '

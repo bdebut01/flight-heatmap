@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "data": "python3 pipeline/build.py",
+    "data:fetch": "python3 pipeline/fetch.py",
+    "data:ingest": "python3 pipeline/ingest.py",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
