@@ -1,9 +1,10 @@
 """Download the BTS files for months newer than the latest ledger, and nothing else.
 
-One page load tells us the newest month BTS has published. When there is nothing new, that page
-is the only request. For each new month: that month's Marketing Carrier On-Time zip, plus the
-T-100 Segment year file holding it (one download covers every new month in that year). Files
-already in --raw are not downloaded again. Requests go one at a time.
+One page load (the T-100 table's field list) tells us the newest month BTS has published. When
+there is nothing new, that page is the only request. For each new month: that month's Marketing
+Carrier On-Time zip, plus the T-100 Segment year file holding it (the download form, then one
+download covering every new month in that year). Files already in --raw are not downloaded again.
+Requests go one at a time.
 
   python3 pipeline/fetch.py [--raw data/raw] [--check]
 
@@ -14,6 +15,7 @@ import argparse, http.client, http.cookiejar, os, re, sys, time, urllib.error, u
 from pathlib import Path
 from bts import ledger_months, month_index, month_of, open_csv
 
+CHECK_PAGE = 'https://www.transtats.bts.gov/Fields.asp?gnoyr_VQ=FMG'
 T100_PAGE = 'https://www.transtats.bts.gov/DL_SelectFields.aspx?gnoyr_VQ=FMG&QO_fu146_anzr=Nv4%20Pn44vr45'
 OTP_URL = 'https://www.transtats.bts.gov/PREZIP/On_Time_Marketing_Carrier_On_Time_Performance_Beginning_January_2018_{y}_{m}.zip'
 AGENT = 'who-flies-where-data-refresh/1.0 (+https://github.com/bdebut01/flight-heatmap)'
@@ -26,7 +28,7 @@ class Client:
     """Sequential requests with a session cookie, an honest User-Agent, retries and a tally."""
     def __init__(self):
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        self.requests = 0; self.bytes = 0
+        self.requests = 0; self.bytes = 0; self.url = None   # url: where the last request ended up
 
     def fetch(self, url, data=None, dest=None, timeout=60):
         """Body as text, or streamed to dest. Returns None on 404 (not published yet)."""
@@ -36,6 +38,7 @@ class Client:
             self.requests += 1
             try:
                 with self.opener.open(req, timeout=timeout) as r:
+                    self.url = r.geturl()
                     if dest is None:
                         raw = r.read(); self.bytes += len(raw)
                         return raw.decode('utf-8', 'replace')
@@ -62,7 +65,7 @@ class Client:
 def latest_published(page):
     m = re.search(r'Latest Available Data:\s*([A-Za-z]+)\s+(\d{4})', page)
     if not m or m[1].lower() not in MONTHS:
-        raise RuntimeError('could not read "Latest Available Data" from the T-100 download page')
+        raise RuntimeError(f'could not read "Latest Available Data" from {CHECK_PAGE}')
     return f'{m[2]}-{MONTHS[m[1].lower()]:02d}'
 
 def t100_form(page, year):
@@ -90,8 +93,7 @@ def main():
     if not have:
         sys.exit('no ledgers in pipeline/months to update from')
     client = Client()
-    page = client.fetch(T100_PAGE)
-    latest = latest_published(page)
+    latest = latest_published(client.fetch(CHECK_PAGE))
     new = [month_of(i) for i in range(month_index(have[-1]) + 1, month_index(latest) + 1)][-MAX_MONTHS:]
     print(f'  newest ledger {have[-1]}, BTS has through {latest}: {len(new)} new month(s) {" ".join(new)}', file=sys.stderr)
 
@@ -104,11 +106,17 @@ def main():
                 print(f'  {ym}: on-time file not published yet; waiting for it', file=sys.stderr)
                 break
             ready.append(ym)
+        page = None
         for year in sorted({ym[:4] for ym in ready}):
             dest = raw / f't100_segment_all_{year}.zip'
             need = {ym for ym in ready if ym[:4] == year}
             if need <= months_in(dest):
                 continue
+            if page is None:
+                page = client.fetch(T100_PAGE)
+                if 'Homepage.asp' in (client.url or ''):
+                    raise RuntimeError(f'the T-100 download page sends visitors to the TranStats homepage ({T100_PAGE}); '
+                                       f'when BTS restores it, re-run, or put t100_segment_all_{year}.zip in {raw} by hand')
             client.fetch(T100_PAGE, data=t100_form(page, year), dest=dest, timeout=600)
             missing = need - months_in(dest)
             if missing:

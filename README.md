@@ -46,8 +46,8 @@ the new months, departures a day against the month before, and file sizes. It ne
 Actions to create and approve pull requests*.
 
 Load on BTS per run: one page load (150 KB) when nothing is new, the usual case. When a month
-is new: that page, the month's on-time zip (~35 MB) and the T-100 file for its year (5–20 MB),
-one request at a time. Requests name this repo in their User-Agent and retry at most twice. About
+is new: that page, the month's on-time zip (~35 MB), the T-100 download form and the T-100 file
+for its year (5–20 MB), one request at a time. Requests name this repo in their User-Agent and retry at most twice. About
 0.6 GB a year in all. BTS publishes T-100 about three months after the month ends.
 
 ### Raw downloads (`data/raw/`, not committed)
