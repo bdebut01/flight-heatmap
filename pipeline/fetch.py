@@ -10,8 +10,11 @@ Requests go one at a time.
 
 --check only reports what would be downloaded. Prints the months it fetched; on GitHub Actions
 it also sets the step output `months` (space separated, empty when nothing is new).
+
+When TranStats can't be reached (it has outages), the run ends without error and tries again next
+week, unless the newest ledger is OVERDUE months old: then it fails, so a lasting break gets noticed.
 """
-import argparse, http.client, http.cookiejar, os, re, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, datetime, http.client, http.cookiejar, os, re, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 from bts import ledger_months, month_index, month_of, open_csv
 
@@ -23,6 +26,7 @@ MONTHS = {n: i for i, n in enumerate(['january', 'february', 'march', 'april', '
                                        'august', 'september', 'october', 'november', 'december'], 1)}
 MAX_MONTHS = 12          # never fetch more than one window's worth in a run
 RETRY_WAITS = (30, 120)  # seconds before the 2nd and 3rd attempt
+OVERDUE = 6              # months behind today; T-100 normally lags 3-4
 
 class Client:
     """Sequential requests with a session cookie, an honest User-Agent, retries and a tally."""
@@ -63,7 +67,7 @@ class Client:
         raise RuntimeError(f'{url}: {err}')
 
 def latest_published(page):
-    m = re.search(r'Latest Available Data:\s*([A-Za-z]+)\s+(\d{4})', page)
+    m = re.search(r'Latest Available Data:\s*([A-Za-z]+)\s+(\d{4})', page or '')
     if not m or m[1].lower() not in MONTHS:
         raise RuntimeError(f'could not read "Latest Available Data" from {CHECK_PAGE}')
     return f'{m[2]}-{MONTHS[m[1].lower()]:02d}'
@@ -93,7 +97,16 @@ def main():
     if not have:
         sys.exit('no ledgers in pipeline/months to update from')
     client = Client()
-    latest = latest_published(client.fetch(CHECK_PAGE))
+    try:
+        page = client.fetch(CHECK_PAGE)
+    except RuntimeError as e:   # unreachable after the retries
+        behind = month_index(datetime.date.today().strftime('%Y-%m')) - month_index(have[-1])
+        if behind >= OVERDUE:
+            raise RuntimeError(f'BTS is unreachable and the newest ledger, {have[-1]}, is {behind} months old: {e}')
+        note = f'BTS TranStats is unreachable ({e}); nothing fetched, trying again next run'
+        print(f'::warning::{note}' if os.environ.get('GITHUB_ACTIONS') else f'  {note}')
+        return output([])
+    latest = latest_published(page)
     new = [month_of(i) for i in range(month_index(have[-1]) + 1, month_index(latest) + 1)][-MAX_MONTHS:]
     print(f'  newest ledger {have[-1]}, BTS has through {latest}: {len(new)} new month(s) {" ".join(new)}', file=sys.stderr)
 
@@ -123,10 +136,13 @@ def main():
                 raise RuntimeError(f'T-100 {year} download lacks {", ".join(sorted(missing))}')
 
     print(f'  {client.requests} request(s) to BTS, {client.bytes / 1e6:.1f} MB downloaded', file=sys.stderr)
-    print(' '.join(ready))
+    output(ready)
+
+def output(months):
+    print(' '.join(months))
     if os.environ.get('GITHUB_OUTPUT'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-            f.write(f'months={" ".join(ready)}\n')
+            f.write(f'months={" ".join(months)}\n')
 
 if __name__ == '__main__':
     main()

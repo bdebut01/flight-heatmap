@@ -50,6 +50,9 @@ is new: that page, the month's on-time zip (~35 MB), the T-100 download form and
 for its year (5–20 MB), one request at a time. Requests name this repo in their User-Agent and retry at most twice. About
 0.6 GB a year in all. BTS publishes T-100 about three months after the month ends.
 
+TranStats has outages. When it can't be reached, the run ends with a warning instead of failing and
+tries again the next week. It fails once the newest month on the site is six months old, so a lasting break gets noticed.
+
 ### Raw downloads (`data/raw/`, not committed)
 
 | File | Source |
